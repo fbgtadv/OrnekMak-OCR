@@ -1,0 +1,32 @@
+{
+  "OrderNumber": "MS2563",
+  "OrderDate": "9/29/25",
+  "Supplier": "Ornek ICDIS VE TIC. LTD. STI Org San Bol Haci Sani Konukoglu Bul No Gaziantep",
+  "Customer": "MSS Services Inc",
+  "DeliveryDate": "10/29/25",
+  "TotalAmount": "535.50",
+  "ShipVia": "DHL",
+  "Products": [
+    {
+      "ItemNumber": "6072-09-01-033",
+      "Description": "Coupling shsft",
+      "Quantity": "3.00",
+      "UnitPrice": "166.00",
+      "TotalPrice": "498.00"
+    },
+    {
+      "ItemNumber": "6072-08-01-253",
+      "Description": "b OLT",
+      "Quantity": "25.00",
+      "UnitPrice": "0.80",
+      "TotalPrice": "20.00"
+    },
+    {
+      "ItemNumber": "6072-09-01-252",
+      "Description": "Washers",
+      "Quantity": "25.00",
+      "UnitPrice": "0.70",
+      "TotalPrice": "17.50"
+    }
+  ]
+}

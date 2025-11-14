@@ -1,0 +1,24 @@
+{
+  "OrderNumber": "MS2571",
+  "OrderDate": "10/13/25",
+  "Supplier": "Ornek ICDIS VE TIC. LTD. STI Org San Bol Haci Sani Konukoglu Bul No Gaziantep",
+  "Customer": "MSSServices Inc. P. O. Box 6236 Dalton, GA",
+  "DeliveryDate": "11/12/25",
+  "TotalAmount": "496.00",
+  "Products": [
+    {
+      "ItemNumber": "6072-08-02-01",
+      "Description": "-32 Eyelets",
+      "Quantity": "10.00",
+      "UnitPrice": "32.00",
+      "TotalPrice": "320.00"
+    },
+    {
+      "ItemNumber": "Y6072-09-33-18",
+      "Description": "Pressure Gauge (0-4 Bar)",
+      "Quantity": "2.00",
+      "UnitPrice": "88.00",
+      "TotalPrice": "176.00"
+    }
+  ]
+}

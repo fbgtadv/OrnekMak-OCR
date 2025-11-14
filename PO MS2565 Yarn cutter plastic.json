@@ -1,0 +1,31 @@
+{
+  "OrderNumber": "MS2565",
+  "OrderDate": "10/12/25",
+  "Supplier": "Ornek ICDIS VE TIC. LTD. STI Org San Bol Haci Sani Konukoglu Bul No Gaziantep",
+  "Customer": "MSSServices Inc. P. O. Box 6236 Dalton, GA",
+  "DeliveryDate": "11/11/25",
+  "TotalAmount": "688.00",
+  "Products": [
+    {
+      "ItemNumber": "6072-09-04-33",
+      "Description": "Yarncutterplastic",
+      "Quantity": "5.00",
+      "UnitPrice": "8.00",
+      "TotalPrice": "40.00"
+    },
+    {
+      "ItemNumber": "6072-09-04-32",
+      "Description": "Bearings",
+      "Quantity": "30.00",
+      "UnitPrice": "10.00",
+      "TotalPrice": "300.00"
+    },
+    {
+      "ItemNumber": "Y6072-09-33-19",
+      "Description": "Pressure gauge (10Bar)",
+      "Quantity": "4.00",
+      "UnitPrice": "87.00",
+      "TotalPrice": "348.00"
+    }
+  ]
+}

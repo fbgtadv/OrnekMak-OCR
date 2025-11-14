@@ -1,15 +1,31 @@
 ﻿using OrnekMakOCR.Services;
 using OrnekMakOCR.Models;
+using System.IO;
 
 namespace OrnekMakOCR;
 
 class Program
 {
+    private static PdfService? _pdfService;
+    private static OcrService? _ocrService;
+    private static ParserService? _parserService;
+    private static JsonService? _jsonService;
+    private static ManageApiService? _manageApiService;
+    private static string? _authToken;
+    private static readonly HashSet<string> _processingFiles = new HashSet<string>();
+
     static async Task Main(string[] args)
     {
         Console.WriteLine("=== OrnekMak OCR Sipariş Formu İşleme Sistemi ===\n");
 
-        // PDF dosya yolu - komut satırından alınabilir veya sabit bir yol
+        // Watch mode kontrolü
+        if (args.Length > 0 && (args[0] == "--watch" || args[0] == "-w"))
+        {
+            await RunWatchMode(args);
+            return;
+        }
+
+        // Normal mode - tek dosya işleme
         string pdfPath;
         if (args.Length > 0)
         {
@@ -32,125 +48,189 @@ class Program
             return;
         }
 
-        Console.WriteLine($"PDF dosyası işleniyor: {pdfPath}\n");
+        await InitializeServices();
+        await ProcessPdfFile(pdfPath);
+    }
+
+    static async Task RunWatchMode(string[] args)
+    {
+        // Watch klasörünü belirle
+        string watchFolder;
+        if (args.Length > 1)
+        {
+            watchFolder = args[1];
+        }
+        else
+        {
+            watchFolder = Environment.GetEnvironmentVariable("WATCH_FOLDER") ?? Path.Combine(Directory.GetCurrentDirectory(), "watch");
+        }
+
+        if (!Directory.Exists(watchFolder))
+        {
+            Directory.CreateDirectory(watchFolder);
+            Console.WriteLine($"Klasör oluşturuldu: {watchFolder}");
+        }
+
+        Console.WriteLine($"📁 Klasör izleniyor: {watchFolder}");
+        Console.WriteLine("Yeni PDF dosyaları otomatik olarak işlenecek...");
+        Console.WriteLine("Çıkmak için Ctrl+C'ye basın.\n");
+
+        await InitializeServices();
+
+        // Mevcut PDF dosyalarını işle
+        var existingPdfs = Directory.GetFiles(watchFolder, "*.pdf", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.GetFiles(watchFolder, "*.PDF", SearchOption.TopDirectoryOnly));
+        
+        foreach (var pdf in existingPdfs)
+        {
+            await ProcessPdfFile(pdf);
+        }
+
+        // FileSystemWatcher oluştur
+        using var watcher = new FileSystemWatcher(watchFolder);
+        watcher.Filter = "*.pdf";
+        watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite;
+        watcher.Created += async (sender, e) => await OnFileCreated(e);
+        watcher.EnableRaisingEvents = true;
+
+        // Sonsuz döngü - Ctrl+C ile çıkılabilir
+        await Task.Delay(Timeout.Infinite);
+    }
+
+    static async Task OnFileCreated(FileSystemEventArgs e)
+    {
+        // Dosya kopyalanırken oluşabilecek çakışmaları önlemek için kısa bir bekleme
+        await Task.Delay(1000);
+
+        if (_processingFiles.Contains(e.FullPath))
+        {
+            return; // Zaten işleniyor
+        }
+
+        _processingFiles.Add(e.FullPath);
+        try
+        {
+            await ProcessPdfFile(e.FullPath);
+        }
+        finally
+        {
+            _processingFiles.Remove(e.FullPath);
+        }
+    }
+
+    static async Task InitializeServices()
+    {
+        // Tessdata yolunu bul
+        var tessdataPath = FindTessdataPath();
+        if (string.IsNullOrEmpty(tessdataPath))
+        {
+            Console.WriteLine("Uyarı: tessdata klasörü bulunamadı!");
+        }
+        else
+        {
+            Console.WriteLine($"Tessdata klasörü bulundu: {tessdataPath}");
+        }
+
+        // Servisleri oluştur
+        _pdfService = new PdfService();
+        _ocrService = new OcrService(tessdataPath ?? @"./tessdata");
+        _parserService = new ParserService();
+        _jsonService = new JsonService();
+        
+        // Manage API servisi
+        var apiBaseUrl = Environment.GetEnvironmentVariable("MANAGE_API_URL") ?? "http://localhost:8888";
+        _manageApiService = new ManageApiService(apiBaseUrl);
+
+        // Authentication yap (watch mode için)
+        var username = Environment.GetEnvironmentVariable("MANAGE_USERNAME") ?? "admin";
+        var password = Environment.GetEnvironmentVariable("MANAGE_PASSWORD") ?? "arm";
+        var licenseId = Environment.GetEnvironmentVariable("MANAGE_LICENSE_ID") ?? "190";
+        
+        Console.WriteLine("Authentication yapılıyor...");
+        _authToken = await _manageApiService.AuthenticateAsync(username, password, licenseId);
+        
+        if (string.IsNullOrWhiteSpace(_authToken))
+        {
+            Console.WriteLine("⚠ Authentication başarısız! API çağrıları yapılamayacak.");
+        }
+        else
+        {
+            Console.WriteLine("✓ Authentication başarılı\n");
+        }
+    }
+
+    static async Task ProcessPdfFile(string pdfPath)
+    {
+        Console.WriteLine($"\n{new string('=', 60)}");
+        Console.WriteLine($"📄 PDF işleniyor: {Path.GetFileName(pdfPath)}");
+        Console.WriteLine($"{new string('=', 60)}\n");
 
         try
         {
-            // Tessdata yolunu bul
-            var tessdataPath = FindTessdataPath();
-            if (string.IsNullOrEmpty(tessdataPath))
+            if (_pdfService == null || _ocrService == null || _parserService == null || _jsonService == null)
             {
-                Console.WriteLine("Uyarı: tessdata klasörü bulunamadı!");
-                Console.WriteLine("Lütfen TESSERACT_KURULUM.md dosyasındaki talimatları takip edin.");
-                Console.WriteLine("Devam etmek için Enter'a basın (OCR çalışmayabilir)...");
-                Console.ReadLine();
+                await InitializeServices();
             }
-            else
-            {
-                Console.WriteLine($"Tessdata klasörü bulundu: {tessdataPath}");
-            }
-
-            // Servisleri oluştur
-            var pdfService = new PdfService();
-            var ocrService = new OcrService(tessdataPath ?? @"./tessdata");
-            var parserService = new ParserService();
-            var jsonService = new JsonService();
-            
-            // Manage API servisi - base URL environment variable'dan veya varsayılan değer
-            var apiBaseUrl = Environment.GetEnvironmentVariable("MANAGE_API_URL") ?? "http://localhost:8888";
-            var manageApiService = new ManageApiService(apiBaseUrl);
 
             string? extractedText = null;
 
             // PDF'in metin tabanlı mı görüntü tabanlı mı olduğunu kontrol et
-            if (pdfService.IsTextBasedPdf(pdfPath))
+            if (_pdfService!.IsTextBasedPdf(pdfPath))
             {
                 Console.WriteLine("Metin tabanlı PDF tespit edildi. Metin çıkarılıyor...");
-                extractedText = pdfService.ExtractTextFromPdf(pdfPath);
+                extractedText = _pdfService.ExtractTextFromPdf(pdfPath);
                 
                 if (string.IsNullOrWhiteSpace(extractedText))
                 {
                     Console.WriteLine("Uyarı: PDF'ten metin çıkarılamadı. OCR ile deneniyor...");
-                    extractedText = await ExtractTextWithOcr(pdfService, ocrService, pdfPath);
+                    extractedText = await ExtractTextWithOcr(_pdfService, _ocrService!, pdfPath);
                 }
             }
             else
             {
                 Console.WriteLine("Görüntü tabanlı PDF tespit edildi. OCR ile işleniyor...");
-                extractedText = await ExtractTextWithOcr(pdfService, ocrService, pdfPath);
+                extractedText = await ExtractTextWithOcr(_pdfService, _ocrService!, pdfPath);
             }
 
             if (string.IsNullOrWhiteSpace(extractedText))
             {
-                Console.WriteLine("Hata: PDF'ten metin çıkarılamadı!");
+                Console.WriteLine("✗ Hata: PDF'ten metin çıkarılamadı!");
                 return;
             }
 
-            Console.WriteLine("\nÇıkarılan metin:");
-            Console.WriteLine("---");
-            Console.WriteLine(extractedText);
-            Console.WriteLine("---\n");
-
             // Metni parse et
             Console.WriteLine("Metin analiz ediliyor ve sipariş bilgileri çıkarılıyor...");
-            var order = parserService.ParseOrderFromText(extractedText);
+            var order = _parserService!.ParseOrderFromText(extractedText);
 
-            // JSON'a dönüştür
-            var jsonOutput = jsonService.ConvertToJson(order);
-            
             // JSON'u dosyaya kaydet
             var outputPath = Path.ChangeExtension(pdfPath, ".json");
-            jsonService.SaveToFile(order, outputPath);
+            _jsonService!.SaveToFile(order, outputPath);
 
-            Console.WriteLine("\n=== İşlem Tamamlandı ===");
-            Console.WriteLine($"JSON çıktısı: {outputPath}\n");
-            Console.WriteLine("Çıkarılan Bilgiler:");
+            Console.WriteLine("\n✓ İşlem Tamamlandı");
             Console.WriteLine($"  Sipariş No: {order.OrderNumber ?? "Bulunamadı"}");
-            Console.WriteLine($"  Tarih: {order.OrderDate ?? "Bulunamadı"}");
-            Console.WriteLine($"  Tedarikçi: {order.Supplier ?? "Bulunamadı"}");
             Console.WriteLine($"  Müşteri: {order.Customer ?? "Bulunamadı"}");
-            Console.WriteLine($"  Teslim Tarihi: {order.DeliveryDate ?? "Bulunamadı"}");
-            Console.WriteLine($"  Transfer Yöntemi: {order.ShipVia ?? "Bulunamadı"}");
-            Console.WriteLine($"  Toplam Tutar: {order.TotalAmount ?? "Bulunamadı"}");
             Console.WriteLine($"  Ürün Sayısı: {order.Products.Count}");
-            Console.WriteLine("\nJSON İçeriği:");
-            Console.WriteLine(jsonOutput);
-            
+            Console.WriteLine($"  JSON çıktısı: {outputPath}");
+
             // Manage API'ye kayıt oluştur
-            Console.WriteLine("\n=== Manage API'ye Kayıt Oluşturuluyor ===");
-            
-            // Authentication bilgilerini al
-            var username = Environment.GetEnvironmentVariable("MANAGE_USERNAME") ?? "admin";
-            var password = Environment.GetEnvironmentVariable("MANAGE_PASSWORD") ?? "arm";
-            var licenseId = Environment.GetEnvironmentVariable("MANAGE_LICENSE_ID") ?? "190";
-            
-            // Eğer environment variable yoksa kullanıcıdan al
-            if (Environment.GetEnvironmentVariable("MANAGE_USERNAME") == null)
+            if (!string.IsNullOrWhiteSpace(_authToken) && _manageApiService != null)
             {
-                Console.WriteLine("Manage API kimlik bilgileri (Enter'a basarak varsayılanları kullanabilirsiniz):");
-                Console.Write($"Kullanıcı adı [{username}]: ");
-                var input = Console.ReadLine();
-                if (!string.IsNullOrWhiteSpace(input)) username = input;
-                
-                Console.Write($"Şifre [{password}]: ");
-                input = Console.ReadLine();
-                if (!string.IsNullOrWhiteSpace(input)) password = input;
-                
-                Console.Write($"License ID [{licenseId}]: ");
-                input = Console.ReadLine();
-                if (!string.IsNullOrWhiteSpace(input)) licenseId = input;
-            }
-            
-            // Authentication yap
-            Console.WriteLine("Authentication yapılıyor...");
-            var authToken = await manageApiService.AuthenticateAsync(username, password, licenseId);
-            
-            if (!string.IsNullOrWhiteSpace(authToken))
-            {
-                var success = await manageApiService.CreateRecordAsync(order, authToken);
+                Console.WriteLine("\nManage API'ye kayıt oluşturuluyor...");
+                var success = await _manageApiService.CreateRecordAsync(order, _authToken);
                 if (success)
                 {
                     Console.WriteLine("✓ Kayıt başarıyla Manage API'ye gönderildi.");
+                    
+                    // İşlenen dosyayı processed klasörüne taşı
+                    var processedFolder = Path.Combine(Path.GetDirectoryName(pdfPath) ?? ".", "processed");
+                    if (!Directory.Exists(processedFolder))
+                    {
+                        Directory.CreateDirectory(processedFolder);
+                    }
+                    
+                    var processedPath = Path.Combine(processedFolder, Path.GetFileName(pdfPath));
+                    File.Move(pdfPath, processedPath, overwrite: true);
+                    Console.WriteLine($"✓ Dosya taşındı: {processedPath}");
                 }
                 else
                 {
@@ -159,12 +239,12 @@ class Program
             }
             else
             {
-                Console.WriteLine("⚠ Authentication başarısız olduğu için API çağrısı atlandı.");
+                Console.WriteLine("⚠ Authentication token yok, API çağrısı atlandı.");
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Hata oluştu: {ex.Message}");
+            Console.WriteLine($"✗ Hata oluştu: {ex.Message}");
             Console.WriteLine($"Detay: {ex.StackTrace}");
         }
     }

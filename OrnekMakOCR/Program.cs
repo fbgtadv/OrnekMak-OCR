@@ -1,6 +1,7 @@
 ﻿using OrnekMakOCR.Services;
 using OrnekMakOCR.Models;
 using System.IO;
+using System.Globalization;
 
 namespace OrnekMakOCR;
 
@@ -18,51 +19,60 @@ class Program
     {
         Console.WriteLine("=== OrnekMak OCR Sipariş Formu İşleme Sistemi ===\n");
 
-        // Watch mode kontrolü
-        if (args.Length > 0 && (args[0] == "--watch" || args[0] == "-w"))
+        // Tek dosya işleme modu kontrolü
+        if (args.Length > 0 && (args[0] == "--file" || args[0] == "-f"))
         {
-            await RunWatchMode(args);
-            return;
-        }
+            // Normal mode - tek dosya işleme
+            string pdfPath;
+            if (args.Length > 1)
+            {
+                pdfPath = args[1];
+            }
+            else
+            {
+                // Varsayılan olarak ana dizindeki PDF'i kullan
+                pdfPath = Path.Combine("..", "..", "..", "..", "PO MS2563 Coupling shaft list.PDF");
+                if (!File.Exists(pdfPath))
+                {
+                    Console.WriteLine("Lütfen PDF dosya yolunu girin:");
+                    pdfPath = Console.ReadLine() ?? string.Empty;
+                }
+            }
 
-        // Normal mode - tek dosya işleme
-        string pdfPath;
-        if (args.Length > 0)
-        {
-            pdfPath = args[0];
-        }
-        else
-        {
-            // Varsayılan olarak ana dizindeki PDF'i kullan
-            pdfPath = Path.Combine("..", "..", "..", "..", "PO MS2563 Coupling shaft list.PDF");
             if (!File.Exists(pdfPath))
             {
-                Console.WriteLine("Lütfen PDF dosya yolunu girin:");
-                pdfPath = Console.ReadLine() ?? string.Empty;
+                Console.WriteLine($"Hata: PDF dosyası bulunamadı: {pdfPath}");
+                return;
             }
-        }
 
-        if (!File.Exists(pdfPath))
-        {
-            Console.WriteLine($"Hata: PDF dosyası bulunamadı: {pdfPath}");
+            await InitializeServices();
+            await ProcessPdfFile(pdfPath);
             return;
         }
 
-        await InitializeServices();
-        await ProcessPdfFile(pdfPath);
+        // Varsayılan: Watch mode - klasör izleme
+        // Eğer args[0] varsa ve --file/-f değilse, watch klasörü yolu olarak kabul et
+        string? watchFolderArg = null;
+        if (args.Length > 0 && args[0] != "--file" && args[0] != "-f")
+        {
+            watchFolderArg = args[0];
+        }
+        await RunWatchMode(watchFolderArg);
     }
 
-    static async Task RunWatchMode(string[] args)
+    static async Task RunWatchMode(string? watchFolderArg = null)
     {
         // Watch klasörünü belirle
+        // Öncelik sırası: 1) Komut satırı parametresi, 2) Environment variable, 3) Varsayılan
         string watchFolder;
-        if (args.Length > 1)
+        if (!string.IsNullOrWhiteSpace(watchFolderArg))
         {
-            watchFolder = args[1];
+            watchFolder = watchFolderArg;
         }
         else
         {
-            watchFolder = Environment.GetEnvironmentVariable("WATCH_FOLDER") ?? Path.Combine(Directory.GetCurrentDirectory(), "watch");
+            // Varsayılan watch klasörü - kalıcı ayar
+            watchFolder = Environment.GetEnvironmentVariable("WATCH_FOLDER") ?? @"\\192.168.2.213\Users\Administrator\Desktop\OrderForms";
         }
 
         if (!Directory.Exists(watchFolder))
@@ -138,10 +148,12 @@ class Program
         _jsonService = new JsonService();
         
         // Manage API servisi
-        var apiBaseUrl = Environment.GetEnvironmentVariable("MANAGE_API_URL") ?? "http://localhost:8888";
+        // Varsayılan API URL - kalıcı ayar
+        var apiBaseUrl = Environment.GetEnvironmentVariable("MANAGE_API_URL") ?? "http://192.168.2.213:8888";
         _manageApiService = new ManageApiService(apiBaseUrl);
 
         // Authentication yap (watch mode için)
+        // Varsayılan kimlik bilgileri - kalıcı ayarlar
         var username = Environment.GetEnvironmentVariable("MANAGE_USERNAME") ?? "admin";
         var password = Environment.GetEnvironmentVariable("MANAGE_PASSWORD") ?? "arm";
         var licenseId = Environment.GetEnvironmentVariable("MANAGE_LICENSE_ID") ?? "190";
@@ -216,10 +228,15 @@ class Program
             if (!string.IsNullOrWhiteSpace(_authToken) && _manageApiService != null)
             {
                 Console.WriteLine("\nManage API'ye kayıt oluşturuluyor...");
-                var success = await _manageApiService.CreateRecordAsync(order, _authToken);
-                if (success)
+                var createResponse = await _manageApiService.CreateRecordAsync(order, _authToken);
+                if (createResponse?.Success == true && createResponse.ObjectId.HasValue && createResponse.RecordId.HasValue)
                 {
                     Console.WriteLine("✓ Kayıt başarıyla Manage API'ye gönderildi.");
+
+                    if (order.Products.Count > 0)
+                    {
+                        await AddProductsToBomAsync(order, createResponse);
+                    }
                     
                     // İşlenen dosyayı processed klasörüne taşı
                     var processedFolder = Path.Combine(Path.GetDirectoryName(pdfPath) ?? ".", "processed");
@@ -235,6 +252,10 @@ class Program
                 else
                 {
                     Console.WriteLine("✗ Kayıt Manage API'ye gönderilemedi.");
+                    if (createResponse != null)
+                    {
+                        Console.WriteLine($"API Mesajı: {createResponse.Message}");
+                    }
                 }
             }
             else
@@ -247,6 +268,70 @@ class Program
             Console.WriteLine($"✗ Hata oluştu: {ex.Message}");
             Console.WriteLine($"Detay: {ex.StackTrace}");
         }
+    }
+
+    static async Task AddProductsToBomAsync(Order order, CreateRecordResponse parentRecord)
+    {
+        if (_manageApiService == null || string.IsNullOrWhiteSpace(_authToken))
+        {
+            return;
+        }
+
+        if (!parentRecord.ObjectId.HasValue || !parentRecord.RecordId.HasValue)
+        {
+            Console.WriteLine("⚠ Parent kayıt bilgileri eksik olduğu için BOM işlemi atlandı.");
+            return;
+        }
+
+        Console.WriteLine("\nBOM işlemleri başlatılıyor...");
+
+        foreach (var product in order.Products)
+        {
+            var description = product.Description?.Trim();
+            Console.WriteLine($"\nÜrün BOM'a ekleniyor: {description ?? "(Açıklama yok)"}");
+
+            var childRecord = await _manageApiService.FindChildRecordByDescriptionAsync(description ?? string.Empty, _authToken!);
+            if (childRecord == null)
+            {
+                Console.WriteLine("✗ Ürün kaydı bulunamadı, BOM ekleme atlandı.");
+                continue;
+            }
+
+            if (!TryParseQuantity(product.Quantity, out var quantity))
+            {
+                Console.WriteLine($"✗ Ürün miktarı parse edilemedi: {product.Quantity}");
+                continue;
+            }
+
+            var bomRequest = new AddBomItemRequest
+            {
+                ParentObjectId = parentRecord.ObjectId.Value,
+                ParentRecordId = parentRecord.RecordId.Value,
+                ChildObjectId = childRecord.ObjectId,
+                ChildRecordId = childRecord.RecordId,
+                ConfigId = 3,
+                ViewName = "Basic",
+                Quantity = quantity
+            };
+
+            var bomSuccess = await _manageApiService.AddItemToBomAsync(bomRequest, _authToken!);
+            if (!bomSuccess)
+            {
+                Console.WriteLine("✗ BOM ekleme başarısız.");
+            }
+        }
+    }
+
+    static bool TryParseQuantity(string? quantityText, out double quantity)
+    {
+        quantity = 0;
+        if (string.IsNullOrWhiteSpace(quantityText))
+        {
+            return false;
+        }
+
+        var cleaned = quantityText.Replace(",", "").Trim();
+        return double.TryParse(cleaned, NumberStyles.Any, CultureInfo.InvariantCulture, out quantity);
     }
 
     static async Task<string> ExtractTextWithOcr(IPdfService pdfService, IOcrService ocrService, string pdfPath)

@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Data.SqlClient;
 using OrnekMakOCR.Models;
 
 namespace OrnekMakOCR.Services;
@@ -9,6 +10,7 @@ public class ManageApiService : IManageApiService
 {
     private readonly HttpClient _httpClient;
     private readonly string _baseUrl;
+    private readonly string _connectionString;
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
@@ -27,6 +29,11 @@ public class ManageApiService : IManageApiService
         {
             BaseAddress = new Uri(baseUrl)
         };
+
+        // SQL bağlantı dizesi: öncelik environment variable'da
+        _connectionString =
+            Environment.GetEnvironmentVariable("MANAGE_DB_CONNECTION_STRING")
+            ?? "Server=192.168.2.213;Database=SWManage;User Id=sa;Password=Armada2025;TrustServerCertificate=True;";
     }
 
     public async Task<string?> AuthenticateAsync(string username, string password, string licenseId)
@@ -222,7 +229,78 @@ public class ManageApiService : IManageApiService
         return fields;
     }
 
-    public async Task<ChildRecordInfo?> FindChildRecordByDescriptionAsync(string description, string authorizationToken)
+    private async Task<CreateRecordResponse?> CreateChildRecordAsync(string description, string? itemNumber, string authorizationToken)
+    {
+        try
+        {
+            var fields = new List<PropertyCardFieldsParameters>
+            {
+                // Tanım (description)
+                new PropertyCardFieldsParameters
+                {
+                    Key = "_System_objDescription",
+                    Value = description.Trim()
+                },
+                // Parça Numarası / NBS alanı için random bir numara
+                new PropertyCardFieldsParameters
+                {
+                    Key = "_System_objNBS",
+                    Value = Guid.NewGuid().ToString("N") // rastgele benzersiz değer
+                }
+            };
+
+            if (!string.IsNullOrWhiteSpace(itemNumber))
+            {
+                fields.Add(new PropertyCardFieldsParameters
+                {
+                    Key = "fld004452",
+                    Value = itemNumber.Trim()
+                });
+            }
+
+            var request = new CreateRecordRequest
+            {
+                ObjectId = ChildSearchObjectId, // 112
+                FieldGroupId = 230,             // child field group id
+                Fields = fields
+            };
+
+            Console.WriteLine("\nChild kayıt için CreateRecord çağrılıyor (OBJ112)...");
+            var requestJson = JsonSerializer.Serialize(request, new JsonSerializerOptions { WriteIndented = true });
+            Console.WriteLine(requestJson);
+
+            _httpClient.DefaultRequestHeaders.Clear();
+            _httpClient.DefaultRequestHeaders.Add("Authorization", authorizationToken);
+
+            var response = await _httpClient.PostAsJsonAsync("/api/PropertyCard/CreateRecord", request);
+            var responseContent = await response.Content.ReadAsStringAsync();
+
+            Console.WriteLine("Child CreateRecord Response:");
+            Console.WriteLine(responseContent);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"✗ Child CreateRecord hatası: {response.StatusCode}");
+                return null;
+            }
+
+            var createResponse = JsonSerializer.Deserialize<CreateRecordResponse>(responseContent, _jsonOptions);
+            if (createResponse?.Success != true)
+            {
+                Console.WriteLine("✗ Child CreateRecord başarısız. Mesaj: " + createResponse?.Message);
+            }
+
+            return createResponse;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"✗ CreateChildRecordAsync hatası: {ex.Message}");
+            Console.WriteLine($"Detay: {ex.StackTrace}");
+            return null;
+        }
+    }
+
+    public async Task<ChildRecordInfo?> FindChildRecordByDescriptionAsync(string description, string? itemNumber, string authorizationToken)
     {
         if (string.IsNullOrWhiteSpace(description))
         {
@@ -232,54 +310,70 @@ public class ManageApiService : IManageApiService
 
         try
         {
-            var fieldsFilter = new[]
+            Console.WriteLine($"\nSQL ile child kayıt aranıyor. Açıklama: '{description.Trim()}'");
+
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync();
+
+            const string sql = @"
+SELECT TOP 1 
+    ID AS RecordId, 
+    RecordGuid
+FROM [SWManage].[dbo].[OBJ112]
+WHERE _System_ObjDescription = @description
+  AND deleted = 0
+  AND IsLatestVersion = 1";
+
+            await using var cmd = new SqlCommand(sql, connection);
+            cmd.Parameters.AddWithValue("@description", description.Trim());
+
+            await using var reader = await cmd.ExecuteReaderAsync();
+            if (await reader.ReadAsync())
             {
-                new Dictionary<string, string>
+                var recordId = reader.GetInt64(reader.GetOrdinal("RecordId"));
+                var recordGuid = reader.IsDBNull(reader.GetOrdinal("RecordGuid"))
+                    ? null
+                    : reader.GetGuid(reader.GetOrdinal("RecordGuid")).ToString();
+
+                Console.WriteLine($"✓ Child kayıt bulundu. ObjectId=112, RecordId={recordId}, RecordGuid={recordGuid}");
+
+                return new ChildRecordInfo
                 {
-                    { "_System_objDescription", description.Trim() }
-                }
-            };
+                    ObjectId = ChildSearchObjectId,
+                    RecordId = recordId,
+                    RecordGuid = recordGuid
+                };
+            }
 
-            var fieldsJson = Uri.EscapeDataString(JsonSerializer.Serialize(fieldsFilter));
-            var url = $"/api/Objects/ObjectRecordsAdvancedSearch?object_id={ChildSearchObjectId}&show_all=true&include_subfolders=true&page_number=1&page_size=1&fields={fieldsJson}";
+            Console.WriteLine("⚠ SQL sorgusunda eşleşen child kayıt bulunamadı. Yeni child kayıt oluşturulacak.");
 
-            Console.WriteLine($"\nObjectRecordsAdvancedSearch çağrılıyor: {url}");
-
-            _httpClient.DefaultRequestHeaders.Clear();
-            _httpClient.DefaultRequestHeaders.Add("Authorization", authorizationToken);
-
-            var response = await _httpClient.GetAsync(url);
-            var responseContent = await response.Content.ReadAsStringAsync();
-
-            Console.WriteLine("ObjectRecordsAdvancedSearch Response:");
-            Console.WriteLine(responseContent);
-
-            if (!response.IsSuccessStatusCode)
+            // Kayıt yoksa, yeni child kayıt oluştur
+            var childCreate = await CreateChildRecordAsync(description, itemNumber, authorizationToken);
+            if (childCreate == null)
             {
-                Console.WriteLine($"✗ ObjectRecordsAdvancedSearch hatası: {response.StatusCode}");
+                Console.WriteLine("✗ Yeni child kayıt oluşturulamadı.");
                 return null;
             }
 
-            var searchResponse = JsonSerializer.Deserialize<ObjectRecordsSearchResponse>(responseContent, _jsonOptions);
-            var record = searchResponse?.Records?.FirstOrDefault();
-
-            if (record == null)
+            if (!childCreate.RecordId.HasValue)
             {
-                Console.WriteLine("⚠ Aranan açıklama için kayıt bulunamadı.");
+                Console.WriteLine($"✗ Yeni child kayıt oluşturuldu ama RecordId null! Response: Success={childCreate.Success}, Message={childCreate.Message}");
+                Console.WriteLine($"WorkingObjectContext: ObjectId={childCreate.WorkingObjectContext?.ObjectId}, RecordId={childCreate.WorkingObjectContext?.RecordId}");
                 return null;
             }
+
+            Console.WriteLine($"✓ Yeni child kayıt oluşturuldu. ObjectId=112, RecordId={childCreate.RecordId}, RecordGuid={childCreate.RecordGuid}");
 
             return new ChildRecordInfo
             {
-                ObjectId = record.ObjectId,
-                RecordId = record.RecordId,
-                RecordGuid = record.RecordGuid,
-                RecordName = record.RecordName
+                ObjectId = ChildSearchObjectId,
+                RecordId = childCreate.RecordId.Value,
+                RecordGuid = childCreate.RecordGuid
             };
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"✗ ObjectRecordsAdvancedSearch çağrısı hatası: {ex.Message}");
+            Console.WriteLine($"✗ SQL ile child kayıt arama hatası: {ex.Message}");
             Console.WriteLine($"Detay: {ex.StackTrace}");
             return null;
         }

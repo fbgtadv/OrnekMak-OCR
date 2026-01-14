@@ -290,7 +290,7 @@ class Program
             var description = product.Description?.Trim();
             Console.WriteLine($"\nÜrün BOM'a ekleniyor: {description ?? "(Açıklama yok)"}");
 
-            var childRecord = await _manageApiService.FindChildRecordByDescriptionAsync(description ?? string.Empty, _authToken!);
+            var childRecord = await _manageApiService.FindChildRecordByDescriptionAsync(description ?? string.Empty, product.ItemNumber, _authToken!);
             if (childRecord == null)
             {
                 Console.WriteLine("✗ Ürün kaydı bulunamadı, BOM ekleme atlandı.");

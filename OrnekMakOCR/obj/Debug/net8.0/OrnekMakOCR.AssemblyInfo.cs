@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("OrnekMakOCR")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+1bc6a313c1b77282b8926b16909b5cfcbb4bcf19")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+e1157e2b263ab8c528cf9a6626de09cede30d464")]
 [assembly: System.Reflection.AssemblyProductAttribute("OrnekMakOCR")]
 [assembly: System.Reflection.AssemblyTitleAttribute("OrnekMakOCR")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
